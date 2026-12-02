@@ -7,16 +7,20 @@ import {fetchJson} from './session';
 import {AccessSetup} from './access-setup';
 
 type Status='preliminary'|'verified'|'inactive';
+type RosterOrder='name'|'finished';
 type Person={id:string;name:string;email:string;login_email:string|null;affiliation:string;status:Status;modeling_area:string;research_focus:string;notes:string;source:string;source_row:number|null;outreach_status:string;linked:boolean;caseIds:string[];completed:number};
 type Form={name:string;email:string;affiliation:string;status:Status;area:string;notes:string};
 const emptyForm:Form={name:'',email:'',affiliation:'',status:'preliminary',area:'',notes:''};
 const labels:Record<Status,string>={preliminary:'Preliminary',verified:'Verified',inactive:'Inactive'};
 const formFor=(p:Person):Form=>({name:p.name,email:p.login_email??p.email??'',affiliation:p.affiliation,status:p.status,area:p.modeling_area,notes:p.notes});
 const sorted=(ids:string[])=>JSON.stringify([...ids].sort());
+const isTestReviewer=(p:Person)=>p.source==='Website test fixture';
+const hasFinishedReviewing=(p:Person)=>p.status==='verified'&&!isTestReviewer(p)&&p.caseIds.length>0&&p.completed===p.caseIds.length;
 
 export function CoordinatorPanel({onPreview,onChanged}:{onPreview:(id:string)=>void;onChanged:()=>void}){
  const [people,setPeople]=useState<Person[]>([]),[cases,setCases]=useState<ReviewCase[]>([]),[selected,setSelected]=useState(''),[ids,setIds]=useState<string[]>([]),[form,setForm]=useState<Form>(emptyForm);
  const [search,setSearch]=useState(''),[filter,setFilter]=useState('current'),[caseSearch,setCaseSearch]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [rosterOrder,setRosterOrder]=useState<RosterOrder>('name');
  const person=people.find(p=>p.id===selected),isNew=selected==='new';
  const dirty=isNew||Boolean(person&&(JSON.stringify(form)!==JSON.stringify(formFor(person))||sorted(ids)!==sorted(person.caseIds)));
  async function load(){setLoading(true);try{const data=await fetchJson('/api/admin/reviewers');setPeople(data.reviewers);setCases(data.cases);setError('');return data.reviewers as Person[];}catch(e){setError(e instanceof Error?e.message:String(e));return [];}finally{setLoading(false);}}
@@ -48,10 +52,13 @@ export function CoordinatorPanel({onPreview,onChanged}:{onPreview:(id:string)=>v
    csv(rows,'pmxbench-all-reviewer-ratings.csv');
   }catch(e){setError(e instanceof Error?e.message:'Unable to export.');}finally{setBusy(false);}
  }
- const isTestReviewer=(p:Person)=>p.source==='Website test fixture';
  const current=people.filter(p=>p.status!=='inactive'&&!isTestReviewer(p));
  const benchmarkCases=cases.filter(c=>!c.isTest);
  const visible=people.filter(p=>(filter==='all'||filter==='current'&&p.status!=='inactive'||p.status===filter)&&`${p.name} ${p.affiliation} ${p.login_email} ${p.modeling_area}`.toLowerCase().includes(search.toLowerCase()));
+ if(rosterOrder==='finished'){
+  // Keep the roster's existing name order within each group.
+  visible.sort((a,b)=>Number(hasFinishedReviewing(b))-Number(hasFinishedReviewing(a)));
+ }
  return <div className="coordinator-panel">
   <AccessSetup/>
   <div className="coordinator-heading"><span className="modal-icon"><Users size={23}/></span><div><div className="eyebrow">COORDINATOR WORKSPACE</div><h2>Experts & assignments</h2><p>Build your preliminary roster and plan up to three cases per expert. Confirm details as your reviewer list develops.</p></div></div>
@@ -60,7 +67,25 @@ export function CoordinatorPanel({onPreview,onChanged}:{onPreview:(id:string)=>v
   <div className="roster-toolbar"><button className="button outline" disabled={busy||dirty} onClick={()=>onPreview('reviewer-demo')}>Preview reviewer view<ArrowUpRight size={14}/></button><button className="button primary" disabled={busy||dirty} onClick={add}><Plus size={14}/>Add expert</button><button className="button outline" disabled={loading||busy} onClick={exportRoster}><ArrowDownToLine size={14}/>Export roster</button><span>No invitations are sent when you save.</span></div>
   {error&&<div className="inline-error" role="alert">{error}</div>}
   {loading?<div className="packet-loading"><LoaderCircle size={17} className="spin"/>Loading experts…</div>:<div className="assignment-layout">
-   <div className="reviewer-list-pane"><div className="case-search"><Search size={14}/><input aria-label="Find an expert" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Find an expert or modeling area"/></div><label className="roster-filter">Show<select aria-label="Filter experts by status" value={filter} onChange={e=>setFilter(e.target.value)}><option value="current">Current experts</option><option value="preliminary">Preliminary</option><option value="verified">Verified</option><option value="inactive">Inactive</option><option value="all">All records</option></select></label>
+   <div className="reviewer-list-pane">
+    <div className="case-search"><Search size={14}/><input aria-label="Find an expert" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Find an expert or modeling area"/></div>
+    <div className="roster-controls">
+     <label className="roster-filter">Show
+      <select aria-label="Filter experts by status" value={filter} onChange={e=>setFilter(e.target.value)}>
+       <option value="current">Current experts</option>
+       <option value="preliminary">Preliminary</option>
+       <option value="verified">Verified</option>
+       <option value="inactive">Inactive</option>
+       <option value="all">All records</option>
+      </select>
+     </label>
+     <label className="roster-filter">Sort by
+      <select aria-label="Sort experts" value={rosterOrder} onChange={e=>setRosterOrder(e.target.value as RosterOrder)}>
+       <option value="name">Name (A–Z)</option>
+       <option value="finished">Finished reviewing first</option>
+      </select>
+     </label>
+    </div>
     {visible.map(p=><button key={p.id} className={`reviewer-person ${selected===p.id?'selected':''}`} disabled={busy||Boolean(dirty&&selected!==p.id)} onClick={()=>select(p)}><span className="reviewer-initials">{p.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</span><span><strong>{p.name}</strong><small>{p.affiliation}</small><span className={`expert-status ${p.status}`}>{isTestReviewer(p)?'Test reviewer':labels[p.status]}</span><em>{p.caseIds.length?`${p.caseIds.length} ${p.status==='verified'?'active':'planned'} case${p.caseIds.length===1?'':'s'}${p.status==='verified'?` · ${p.completed} reviewed`:''}`:'No cases planned'}</em></span></button>)}
     {!visible.length&&<p className="roster-no-results">No experts match this view.</p>}
    </div>
